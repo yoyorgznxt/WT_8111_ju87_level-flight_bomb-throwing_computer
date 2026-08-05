@@ -20,10 +20,10 @@ if sys.platform == 'win32':
 # ====================== 配置区域 ======================
 WT_API_URL = "http://localhost:8111"
 
-REQUEST_TIMEOUT = 2
+REQUEST_TIMEOUT = 2.00
 TELEMETRY_INTERVAL = 0.05  # 遥测数据获取间隔（秒）
 MAP_OBJECT_INTERVAL = 0.05  # 地图对象获取间隔（秒）
-MAP_INFO_INTERVAL = 30.0  # 地图信息获取间隔（秒）
+MAP_INFO_INTERVAL = 60.00  # 地图信息获取间隔（秒）
 UI_INTERVAL = 0.05  # UI 更新间隔（秒）
 G = 9.81
 
@@ -69,6 +69,7 @@ class BombCalculator:
         self.player_map_pos = None
         self.map_info_data = None
         self._last_map_info_time = 0
+        self.session = requests.Session()
 
         # 监听窗口大小变化
         self.root.bind('<Configure>', self.on_window_resize)
@@ -186,7 +187,7 @@ class BombCalculator:
 
         def fetch_state():
             try:
-                resp = requests.get(f"{WT_API_URL}/state", timeout=REQUEST_TIMEOUT)
+                resp = self.session.get(f"{WT_API_URL}/state", timeout=REQUEST_TIMEOUT)
                 resp.raise_for_status()
                 state_result[0] = resp.json()
             except Exception:
@@ -194,7 +195,7 @@ class BombCalculator:
 
         def fetch_indicators():
             try:
-                resp = requests.get(f"{WT_API_URL}/indicators", timeout=REQUEST_TIMEOUT)
+                resp = self.session.get(f"{WT_API_URL}/indicators", timeout=REQUEST_TIMEOUT)
                 resp.raise_for_status()
                 ind_result[0] = resp.json()
             except Exception:
@@ -216,7 +217,7 @@ class BombCalculator:
             h = state_data.get("H, m")
             if h is not None:
                 altitude = float(h)
-                radar_height = altitude - 20
+                radar_height = altitude - 30
 
             tas = state_data.get("TAS, km/h")
             if tas is not None:
@@ -258,6 +259,7 @@ class BombCalculator:
         x, y = 0.0, radar_height  # 使用雷达高度作为初始垂直坐标
         vx, vy = v0, 0.0
         time_elapsed = 0.0  # 累计飞行时间
+        iter_count = 0
 
         while y > 0:
             v = math.hypot(vx, vy)
@@ -273,6 +275,10 @@ class BombCalculator:
             x += vx * dt
             y += vy * dt
             time_elapsed += dt
+            iter_count += 1
+
+            if iter_count % 50 == 0:
+                time.sleep(0)
 
         slant = math.hypot(x, radar_height)  # 使用雷达高度计算斜距
         return slant, time_elapsed  # 返回斜距和落地时间
@@ -294,7 +300,7 @@ class BombCalculator:
         if need_map_info:
             def fetch_info():
                 try:
-                    resp = requests.get(f"{WT_API_URL}/map_info.json", timeout=REQUEST_TIMEOUT)
+                    resp = self.session.get(f"{WT_API_URL}/map_info.json", timeout=REQUEST_TIMEOUT)
                     resp.raise_for_status()
                     info_result[0] = resp.json()
                 except Exception:
@@ -303,7 +309,7 @@ class BombCalculator:
 
         def fetch_obj():
             try:
-                resp = requests.get(f"{WT_API_URL}/map_obj.json", timeout=REQUEST_TIMEOUT)
+                resp = self.session.get(f"{WT_API_URL}/map_obj.json", timeout=REQUEST_TIMEOUT)
                 resp.raise_for_status()
                 obj_result[0] = resp.json()
             except Exception:
@@ -433,11 +439,9 @@ class BombCalculator:
             time.sleep(MAP_OBJECT_INTERVAL)
 
     def update_window(self):
-        """UI 更新线程"""
-        while self.running:
-            self.update_values()
-            self.root.update()
-            time.sleep(UI_INTERVAL)
+        """UI 更新 - 使用 root.after() 在主线程安全更新"""
+        self.update_values()
+        self.root.after(int(UI_INTERVAL * 1000), self.update_window)
 
     def update_values(self):
         """仅更新数值标签，不碰固定文本"""
@@ -476,8 +480,8 @@ class BombCalculator:
     def start(self):
         threading.Thread(target=self.telemetry_loop, daemon=True).start()
         threading.Thread(target=self.map_loop, daemon=True).start()
-        threading.Thread(target=self.update_window, daemon=True).start()
         self.root.protocol("WM_DELETE_WINDOW", lambda: (setattr(self, 'running', False), self.root.destroy()))
+        self.update_window()
         self.root.mainloop()
 
 if __name__ == "__main__":
