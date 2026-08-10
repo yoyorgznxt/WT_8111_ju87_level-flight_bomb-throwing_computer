@@ -1,6 +1,6 @@
 # 战争雷霆 - 斯图卡平飞投弹计算器
 
-你在萌新房飞斯图卡不会俯冲投弹？平飞投弹又不准？这个工具可以帮助你成为平飞炸战区之神！
+你在萌新房飞斯图卡不会俯冲投弹？平飞投弹又不准？这个工具可以帮助你成为平飞炸战区之神,快速黑桃！
 
 ## 基于 https://github.com/yoyorgznxt/WT_Automated_level-flight_bomb-throwing_computer 修改而来
 
