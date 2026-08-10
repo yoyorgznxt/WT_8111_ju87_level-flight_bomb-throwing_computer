@@ -59,7 +59,7 @@ class BombCalculator:
         # 悬浮窗口
         self.root = tk.Tk()
         self.root.title("平飞投弹计算器")
-        self.root.geometry("350x480")
+        self.root.geometry("330x540")
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.9)
 
@@ -165,6 +165,23 @@ class BombCalculator:
         # 分隔线
         tk.Frame(self.main_frame, relief='sunken', height=1).pack(fill=tk.X, pady=5)
 
+        # 自动投弹勾选框
+        self.auto_space_enabled = tk.BooleanVar(value=False)
+        auto_space_cb = tk.Checkbutton(
+            self.main_frame, text="自动投弹",
+            variable=self.auto_space_enabled, font=("Microsoft YaHei", 12),
+            padx=10, pady=5
+        )
+        auto_space_cb.pack(anchor='w')
+
+        self._auto_space_pressed = False
+
+    def _press_space(self):
+        VK_SPACE = 0x20
+        KEYEVENTF_KEYUP = 0x0002
+        ctypes.windll.user32.keybd_event(VK_SPACE, 0, 0, 0)
+        time.sleep(0.05)
+        ctypes.windll.user32.keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0)
 
     def get_air_density(self, altitude):
         """使用实际高度（海拔高度）计算空气密度"""
@@ -460,6 +477,16 @@ class BombCalculator:
             self.val_bp_horiz.config(text="--")
             self.val_bp_slant.config(text="--")
             self.val_bp_bearing.config(text="--")
+
+        if self.auto_space_enabled.get() and self.bp_valid and self.slant > 0:
+            if self.bp_slant >= self.slant + 50:
+                if not self._auto_space_pressed:
+                    self._press_space()
+                    self._auto_space_pressed = True
+            else:
+                self._auto_space_pressed = False
+        else:
+            self._auto_space_pressed = False
 
     def on_window_resize(self, event=None):
         # 防止在初始化时重复调用
