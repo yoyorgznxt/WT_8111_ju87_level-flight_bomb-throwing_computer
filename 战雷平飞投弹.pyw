@@ -20,7 +20,7 @@ if sys.platform == 'win32':
 # ====================== 配置区域 ======================
 WT_API_URL = "http://localhost:8111"
 
-REQUEST_TIMEOUT = 2.00
+REQUEST_TIMEOUT = 0.30
 TELEMETRY_INTERVAL = 0.05  # 遥测数据获取间隔（秒）
 MAP_OBJECT_INTERVAL = 0.05  # 地图对象获取间隔（秒）
 MAP_INFO_INTERVAL = 60.00  # 地图信息获取间隔（秒）
