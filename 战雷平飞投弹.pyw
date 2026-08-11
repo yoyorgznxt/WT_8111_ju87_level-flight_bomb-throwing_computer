@@ -21,11 +21,12 @@ if sys.platform == 'win32':
 WT_API_URL = "http://localhost:8111"
 
 REQUEST_TIMEOUT = 0.30
-TELEMETRY_INTERVAL = 0.05  # 遥测数据获取间隔（秒）
-MAP_OBJECT_INTERVAL = 0.05  # 地图对象获取间隔（秒）
+TELEMETRY_INTERVAL = 0.01  # 遥测数据获取间隔（秒）
+MAP_OBJECT_INTERVAL = 0.01  # 地图对象获取间隔（秒）
 MAP_INFO_INTERVAL = 60.00  # 地图信息获取间隔（秒）
-UI_INTERVAL = 0.05  # UI 更新间隔（秒）
+UI_INTERVAL = 0.01  # UI 更新间隔（秒）
 G = 9.81
+BOMB_RELEASE_DELAY = 0.5  # 投弹爪释放延迟（秒），斯图卡机械延迟
 
 BOMB_PRESETS = {
     "SC50": {"m": 50, "S": 0.03237, "Cd": 0.02},
@@ -55,6 +56,7 @@ class BombCalculator:
         self.bp_bearing = 0.0
         self.bp_compass = "N"
         self.bp_valid = False
+        self.release_delay_slant = 0.0  # 投弹爪等效斜距（考虑延迟后的实际投弹斜距）
 
         # 悬浮窗口
         self.root = tk.Tk()
@@ -69,6 +71,7 @@ class BombCalculator:
         self.player_map_pos = None
         self.map_info_data = None
         self._last_map_info_time = 0
+        self._map_info_fetching = False
         self.session = requests.Session()
 
         # 监听窗口大小变化
@@ -147,19 +150,25 @@ class BombCalculator:
         bp_row1 = tk.Frame(self.main_frame)
         bp_row1.pack(fill=tk.X)
         tk.Label(bp_row1, text="水平距离:", font=font_label).pack(side=tk.LEFT)
-        self.val_bp_horiz = tk.Label(bp_row1, text="--", font=font_value)
+        self.val_bp_horiz = tk.Label(bp_row1, text="0m", font=font_value)
         self.val_bp_horiz.pack(side=tk.LEFT)
 
         bp_row2 = tk.Frame(self.main_frame)
         bp_row2.pack(fill=tk.X)
         tk.Label(bp_row2, text="斜距", font=font_label, fg="red").pack(side=tk.LEFT)
-        self.val_bp_slant = tk.Label(bp_row2, text="--", font=font_value, fg="red")
+        self.val_bp_slant = tk.Label(bp_row2, text="0m", font=font_value, fg="red")
         self.val_bp_slant.pack(side=tk.LEFT)
+
+        bp_row2_5 = tk.Frame(self.main_frame)
+        bp_row2_5.pack(fill=tk.X)
+        tk.Label(bp_row2_5, text="投弹爪斜距:", font=font_label, fg="orange").pack(side=tk.LEFT)
+        self.val_release_delay = tk.Label(bp_row2_5, text="0m", font=font_value, fg="orange")
+        self.val_release_delay.pack(side=tk.LEFT)
 
         bp_row3 = tk.Frame(self.main_frame)
         bp_row3.pack(fill=tk.X)
         tk.Label(bp_row3, text="方位:", font=font_label).pack(side=tk.LEFT)
-        self.val_bp_bearing = tk.Label(bp_row3, text="--", font=font_value)
+        self.val_bp_bearing = tk.Label(bp_row3, text="0°", font=font_value)
         self.val_bp_bearing.pack(side=tk.LEFT)
 
         # 分隔线
@@ -177,11 +186,41 @@ class BombCalculator:
         self._auto_space_pressed = False
 
     def _press_space(self):
-        VK_SPACE = 0x20
+        SC_SPACE = 0x39
+        KEYEVENTF_SCANCODE = 0x0008
         KEYEVENTF_KEYUP = 0x0002
-        ctypes.windll.user32.keybd_event(VK_SPACE, 0, 0, 0)
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", ctypes.c_ushort),
+                ("wScan", ctypes.c_ushort),
+                ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong),
+                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+            ]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [
+                ("type", ctypes.c_ulong),
+                ("ki", KEYBDINPUT),
+            ]
+
+        extra = ctypes.c_ulong(0)
+        extra_ptr = ctypes.pointer(extra)
+
+        # 按键按下
+        key_down = INPUT()
+        key_down.type = 1
+        key_down.ki = KEYBDINPUT(0, SC_SPACE, KEYEVENTF_SCANCODE, 0, extra_ptr)
+        ctypes.windll.user32.SendInput(1, ctypes.byref(key_down), ctypes.sizeof(INPUT))
+
         time.sleep(0.05)
-        ctypes.windll.user32.keybd_event(VK_SPACE, 0, KEYEVENTF_KEYUP, 0)
+
+        # 按键释放
+        key_up = INPUT()
+        key_up.type = 1
+        key_up.ki = KEYBDINPUT(0, SC_SPACE, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP, 0, extra_ptr)
+        ctypes.windll.user32.SendInput(1, ctypes.byref(key_up), ctypes.sizeof(INPUT))
 
     def get_air_density(self, altitude):
         """使用实际高度（海拔高度）计算空气密度"""
@@ -303,26 +342,14 @@ class BombCalculator:
     def fetch_map_data(self):
         """
         从 War Thunder 8111 端口获取地图数据
-        - /map_info.json: 地图范围 (map_min, map_max)，每 30 秒获取一次
+        - /map_info.json: 地图范围，后台独立获取，不阻塞 map_obj 处理
         - /map_obj.json: 战术地图对象数组，每次都获取
-        - 两者在需要时并行请求
         """
         now = time.time()
-        need_map_info = self.map_info_data is None or (now - self._last_map_info_time) >= MAP_INFO_INTERVAL
+        need_map_info = (self.map_info_data is None
+                         or (now - self._last_map_info_time) >= MAP_INFO_INTERVAL)
 
-        info_result = [None]
         obj_result = [None]
-        threads = []
-
-        if need_map_info:
-            def fetch_info():
-                try:
-                    resp = self.session.get(f"{WT_API_URL}/map_info.json", timeout=REQUEST_TIMEOUT)
-                    resp.raise_for_status()
-                    info_result[0] = resp.json()
-                except Exception:
-                    pass
-            threads.append(threading.Thread(target=fetch_info))
 
         def fetch_obj():
             try:
@@ -332,18 +359,28 @@ class BombCalculator:
             except Exception:
                 pass
 
-        threads.append(threading.Thread(target=fetch_obj))
+        # map_info 后台独立获取，不阻塞 map_obj
+        if need_map_info and not self._map_info_fetching:
+            self._map_info_fetching = True
 
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+            def fetch_info():
+                try:
+                    resp = self.session.get(f"{WT_API_URL}/map_info.json", timeout=REQUEST_TIMEOUT)
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if data and data.get("valid"):
+                        self.map_info_data = data
+                        self._last_map_info_time = time.time()
+                except Exception:
+                    pass
+                finally:
+                    self._map_info_fetching = False
 
-        if need_map_info:
-            map_info = info_result[0]
-            if map_info and map_info.get("valid"):
-                self.map_info_data = map_info
-                self._last_map_info_time = now
+            threading.Thread(target=fetch_info, daemon=True).start()
+
+        t_obj = threading.Thread(target=fetch_obj)
+        t_obj.start()
+        t_obj.join()
 
         map_obj = obj_result[0]
         if not isinstance(map_obj, list):
@@ -461,7 +498,7 @@ class BombCalculator:
         self.root.after(int(UI_INTERVAL * 1000), self.update_window)
 
     def update_values(self):
-        """仅更新数值标签，不碰固定文本"""
+        """仅更新数值标签，不更新固定文本"""
         self.lbl_bomb.config(text=f"[{self.current_bomb.get()}]")
         self.val_radar.config(text=f"{self.radar_height:.0f}m")
         self.val_altitude.config(text=f"{self.altitude:.0f}m")
@@ -469,17 +506,26 @@ class BombCalculator:
         self.val_slant.config(text=f"{self.slant:.0f}m")
         self.val_togo.config(text=f"{self.time_to_ground:.1f}s")
 
+        # 计算投弹爪等效斜距：利用已有bp_horizontal数据 + 勾股定理
+        if self.bp_valid and self.radar_height > 10:
+            delay_horizontal = max(0.0, (self.speed / 3.6) * BOMB_RELEASE_DELAY)
+            delayed_h = max(0.0, self.bp_horizontal - delay_horizontal)
+            self.release_delay_slant = math.sqrt(delayed_h**2 + self.radar_height**2)
+        else:
+            self.release_delay_slant = 0.0
+        self.val_release_delay.config(text=f"{self.release_delay_slant:.0f}m")
+
         if self.bp_valid:
             self.val_bp_horiz.config(text=f"{self.bp_horizontal:.0f}m")
             self.val_bp_slant.config(text=f"{self.bp_slant:.0f}m")
             self.val_bp_bearing.config(text=f"{self.bp_bearing:.1f}°({self.bp_compass})")
         else:
-            self.val_bp_horiz.config(text="--")
-            self.val_bp_slant.config(text="--")
-            self.val_bp_bearing.config(text="--")
+            self.val_bp_horiz.config(text="0m")
+            self.val_bp_slant.config(text="0m")
+            self.val_bp_bearing.config(text="0°")
 
         if self.auto_space_enabled.get() and self.bp_valid and self.slant > 0:
-            if self.bp_slant >= self.slant + 50:
+            if self.release_delay_slant >= self.slant:
                 if not self._auto_space_pressed:
                     self._press_space()
                     self._auto_space_pressed = True
@@ -498,8 +544,8 @@ class BombCalculator:
 
             widgets = [
                 self.lbl_bomb, self.val_radar, self.val_altitude, self.val_speed,
-                self.val_slant, self.val_togo, self.val_bp_horiz, self.val_bp_slant,
-                self.val_bp_bearing
+                self.val_slant, self.val_togo, self.val_release_delay,
+                self.val_bp_horiz, self.val_bp_slant, self.val_bp_bearing
             ]
             for w in widgets:
                 w.config(font=new_font)
