@@ -525,7 +525,7 @@ class BombCalculator:
             self.val_bp_bearing.config(text="0°")
 
         if self.auto_space_enabled.get() and self.bp_valid and self.slant > 0:
-            if self.release_delay_slant >= self.slant:
+            if self.release_delay_slant == self.slant:
                 if not self._auto_space_pressed:
                     self._press_space()
                     self._auto_space_pressed = True
