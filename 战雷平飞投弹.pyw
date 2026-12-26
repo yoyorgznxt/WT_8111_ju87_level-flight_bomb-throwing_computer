@@ -7,7 +7,6 @@ import requests
 import tkinter as tk
 from tkinter import ttk
 
-# 启用 Windows高 DPI 感知，防止 UI 模糊
 if sys.platform == 'win32':
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  
